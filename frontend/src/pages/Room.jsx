@@ -1,85 +1,137 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 
-export default function Room({ socket }) {
+function ChatBox({ socket, roomCode, nickname }) {
+  const [messages, setMessages] = useState([]);
+  const [input, setInput] = useState('');
+  const bottomRef = useRef(null);
+
+  useEffect(() => {
+    socket.on('room_chat', (msg) => setMessages(prev => [...prev, msg]));
+    return () => socket.off('room_chat');
+  }, [socket]);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages]);
+
+  const send = () => {
+    if (!input.trim() || !nickname) return;
+    socket.emit('room_chat', { roomCode, nickname, message: input.trim() });
+    setInput('');
+  };
+
+  return (
+    <div className="chat-box">
+      <div className="chat-messages">
+        {messages.map((m, i) => (
+          <div key={i} className="chat-msg">
+            <span className="chat-nick">{m.nickname}: </span><span>{m.message}</span>
+          </div>
+        ))}
+        {messages.length === 0 && <p className="muted">Chat is empty…</p>}
+        <div ref={bottomRef} />
+      </div>
+      <div className="chat-input-row">
+        <input value={input} onChange={e => setInput(e.target.value)}
+          onKeyDown={e => e.key === 'Enter' && send()} placeholder="Type…" />
+        <button onClick={send}>Send</button>
+      </div>
+    </div>
+  );
+}
+
+export default function Room({ socket, nickname }) {
   const { roomId } = useParams();
   const navigate = useNavigate();
   const [roomState, setRoomState] = useState(null);
 
   useEffect(() => {
-    socket.on('room_state_update', (room) => {
-      if (room.id === roomId) {
-        setRoomState(room);
-        if (room.status === 'playing') {
-          navigate(`/game/${roomId}`);
-        }
-      }
+    // Request current room state in case we already joined before rendering
+    socket.emit('get_room_state', roomId, (res) => {
+      if (res.success) setRoomState(res.room);
     });
 
-    return () => {
-      socket.off('room_state_update');
-    };
+    socket.on('room_state_update', (room) => {
+      if (room.id !== roomId) return;
+      setRoomState(room);
+      if (room.status === 'playing') navigate(`/game/${roomId}`);
+    });
+
+    return () => socket.off('room_state_update');
   }, [socket, roomId, navigate]);
 
-  const handleStartGame = () => {
-    if (roomState && roomState.host === socket.id) {
-      socket.emit('start_game', { roomCode: roomId });
-    }
-  };
-
-  if (!roomState) {
-    return <div style={{ textAlign: 'center', marginTop: '2rem' }}>Loading room data...</div>;
-  }
-
-  const isHost = roomState.host === socket.id;
-
-  // Create exactly 4 seats
-  const seats = Array.from({ length: 4 }).map((_, i) => {
-    const playerInSeat = roomState.players.find(p => p.seat === i);
-    return playerInSeat || null;
-  });
+  const isHost = roomState?.host === socket.id;
+  const seats = Array.from({ length: 4 }, (_, i) =>
+    roomState?.players.find(p => p.seat === i) || null
+  );
 
   return (
-    <div className="room-waiting-container">
-      <div className="glass-panel" style={{ width: '100%', textAlign: 'center' }}>
-        <h2>Room: {roomId}</h2>
-        <p style={{ color: 'var(--secondary)' }}>Waiting for players...</p>
-      </div>
-
-      <div className="seats-grid">
-        {seats.map((player, index) => (
-          <div key={index} className={`seat-card ${player ? 'occupied' : ''}`}>
-            {player ? (
-              <>
-                <div style={{ fontSize: '2rem', marginBottom: '0.5rem' }}>👤</div>
-                <h3>{player.nickname}</h3>
-                <p style={{ color: 'var(--text-muted)' }}>Seat {index + 1}</p>
-                {player.id === roomState.host && <span style={{ color: 'gold', fontSize: '0.8rem' }}>Host</span>}
-              </>
-            ) : (
-              <>
-                <div style={{ fontSize: '2rem', marginBottom: '0.5rem', opacity: 0.3 }}>🪑</div>
-                <p style={{ color: 'var(--text-muted)' }}>Empty</p>
-                <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>Seat {index + 1}</p>
-              </>
-            )}
-          </div>
-        ))}
-      </div>
-
-      {isHost ? (
-        <button 
-          onClick={handleStartGame} 
-          style={{ width: '100%', padding: '1rem', fontSize: '1.2rem', background: 'var(--secondary)' }}
-          disabled={roomState.players.length < 2}
-        >
-          {roomState.players.length < 2 ? 'Waiting for more players...' : 'Start Game'}
-        </button>
-      ) : (
-        <div className="glass-panel" style={{ width: '100%', textAlign: 'center' }}>
-          Waiting for host to start...
+    <div className="room-page">
+      <div className="room-header glass-panel">
+        <div>
+          <h2>Waiting Room</h2>
+          <p className="muted">Share code with friends:</p>
         </div>
-      )}
+        <div className="room-code-display">{roomId}</div>
+      </div>
+
+      <div className="room-body">
+        <div className="seats-grid">
+          {seats.map((player, i) => (
+            <div key={i} className={`seat-card glass-panel ${player ? 'occupied' : 'empty'}`}>
+              {player ? (
+                <>
+                  <div className="avatar-circle">
+                    {player.nickname[0]?.toUpperCase()}
+                  </div>
+                  <h3>{player.nickname}</h3>
+                  <span className="muted">Seat {i + 1}</span>
+                  {player.id === roomState?.host && (
+                    <span className="host-badge">👑 Host</span>
+                  )}
+                  {player.id === socket.id && (
+                    <span className="you-badge">You</span>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="avatar-circle empty-avatar">?</div>
+                  <p className="muted">Seat {i + 1}</p>
+                  <p className="muted" style={{ fontSize: '0.75rem' }}>Empty</p>
+                </>
+              )}
+            </div>
+          ))}
+        </div>
+
+        <div className="room-side">
+          {isHost ? (
+            <div className="glass-panel start-section">
+              <h3>Host Controls</h3>
+              <p className="muted">Need at least 2 players to start.</p>
+              <button
+                className="btn-primary btn-lg"
+                disabled={!roomState || roomState.players.length < 2}
+                onClick={() => socket.emit('start_game', { roomCode: roomId })}
+                style={{ background: roomState?.players.length >= 2 ? 'var(--secondary)' : undefined }}
+              >
+                {roomState?.players.length >= 2 ? '▶ Start Game' : `Waiting… (${roomState?.players.length}/2 min)`}
+              </button>
+            </div>
+          ) : (
+            <div className="glass-panel start-section">
+              <h3>Waiting for host…</h3>
+              <div className="pulse-dot" />
+            </div>
+          )}
+
+          <div className="glass-panel chat-panel">
+            <h3>Room Chat</h3>
+            <ChatBox socket={socket} roomCode={roomId} nickname={nickname} />
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
